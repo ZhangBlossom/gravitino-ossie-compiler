@@ -419,6 +419,55 @@ nonportable_extensions:
   }
 
   @Test
+  void rejectsUnusedRelationshipSelectors() throws Exception {
+    for (String request :
+        List.of(
+            """
+            {"metrics":["facts.n"],"dimensions":[{"field":"facts.id","using":["first"]}]}
+            """,
+            """
+            {"dimensions":[{"field":"facts.id","using":["first"]},
+                           {"field":"other.id","alias":"other_id","using":["first"]}]}
+            """,
+            """
+            {"metrics":["facts.n"],"extensions":["dimension-expressions"],
+             "dimensions":[{"expression":"1","alias":"constant","using":["first"]}]}
+            """,
+            """
+            {"metrics":["facts.n"],"filter":"facts.id > 0","filter_using":["first"]}
+            """,
+            """
+            {"metrics":["facts.n"],"filter":"TRUE","filter_using":["first"]}
+            """,
+            """
+            {"metrics":["facts.n"],"filter_using":["first"]}
+            """)) {
+      var selection = query(request);
+      for (var result :
+          List.of(
+              compiler.compile(model, selection, "trino"),
+              compiler.explain(model, selection, "trino"))) {
+        assertFalse(result.isSuccess(), request);
+        var error = result.getDiagnostics().get(0);
+        assertEquals("E_INVALID_QUERY", error.getCode());
+        assertTrue(error.getMessage().contains("first"), error.getMessage());
+      }
+    }
+  }
+
+  @Test
+  void acceptsASelectorNeededByOnlyOneMetricHome() throws Exception {
+    var selection =
+        query(
+            """
+            {"metrics":["both"],"dimensions":[{"field":"other.id","using":["first"]}]}
+            """);
+    var result = compiler.compile(model, selection, "trino");
+    assertTrue(result.isSuccess(), () -> result.getDiagnostics().toString());
+    assertTrue(compiler.explain(model, selection, "trino").isSuccess());
+  }
+
+  @Test
   void invalidRequiredSelectorsTakePriorityOverOtherBindingErrors() throws Exception {
     String wrong = "{\"field\":\"other.id\",\"using\":[\"channel\"]}";
     for (String other : List.of("\"facts.id\"", "\"missing.id\"")) {

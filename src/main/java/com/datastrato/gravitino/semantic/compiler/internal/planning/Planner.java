@@ -32,7 +32,6 @@ import java.util.List;
 import java.util.Map;
 import java.util.Set;
 import java.util.TreeSet;
-import java.util.function.Consumer;
 import javax.annotation.Nullable;
 import org.apache.calcite.sql.SqlNode;
 
@@ -101,7 +100,8 @@ public final class Planner {
     OutputNames outputs = new OutputNames(tokens);
     int projection = 0;
     BindingErrors errors = new BindingErrors();
-    List<Consumer<String>> selectors = new ArrayList<>();
+    Set<String> selectorHomes = new LinkedHashSet<>();
+    List<Runnable> selectors = new ArrayList<>();
     if (dimensions.isEmpty() && metrics.isEmpty()) {
       errors.record(
           new CompilerFailure(
@@ -121,12 +121,13 @@ public final class Planner {
         dimValues.add(new DimensionValue(output, bound));
       }
       dimensionDatasets.addAll(targets);
-      if (!targets.isEmpty() && !dimension.getUsing().isEmpty()) {
+      if (!dimension.getUsing().isEmpty() && (bound != null || !targets.isEmpty())) {
         selectors.add(
-            home -> validateReachableSelector(home, targets, dimension.getUsing(), "dimensions"));
+            () ->
+                validateReachableSelector(
+                    selectorHomes, targets, dimension.getUsing(), "dimensions"));
       }
     }
-    Set<String> selectorHomes = new LinkedHashSet<>();
     boolean needsHomes = !selectors.isEmpty() || !query.getFilterUsing().isEmpty();
     for (SemanticQuery.Metric metric : metrics) {
       String ref = metric.getMetric();
@@ -148,10 +149,12 @@ public final class Planner {
                         null,
                         filterDatasets));
     List<SortKey> sorts = errors.bind(() -> resolveSorts(query, outputs));
-    if (!filterDatasets.isEmpty() && !query.getFilterUsing().isEmpty()) {
+    if (!query.getFilterUsing().isEmpty()
+        && (query.getFilter() == null || filter != null || !filterDatasets.isEmpty())) {
       selectors.add(
-          home ->
-              validateReachableSelector(home, filterDatasets, query.getFilterUsing(), "filter"));
+          () ->
+              validateReachableSelector(
+                  selectorHomes, filterDatasets, query.getFilterUsing(), "filter"));
     }
     // Declared fields and component homes establish required joins before their SQL is expanded.
     if (!selectors.isEmpty()) {
@@ -163,11 +166,7 @@ public final class Planner {
           selectorHomes.add(candidates.get(0));
         }
       }
-      for (String home : selectorHomes) {
-        for (Consumer<String> selector : selectors) {
-          errors.check(() -> selector.accept(home));
-        }
-      }
+      selectors.forEach(errors::check);
     }
     errors.throwIfPresent();
 
@@ -493,10 +492,20 @@ public final class Planner {
   }
 
   private void validateReachableSelector(
-      String home, Set<String> targets, List<String> using, String location) {
-    for (String dataset : targets) {
-      if (!home.equals(dataset) && paths.reaches(home, dataset)) {
-        paths.requirePath(home, dataset, using, location);
+      Set<String> homes, Set<String> targets, List<String> using, String location) {
+    // A selector can be local to one metric home but needed by another.
+    if (targets.isEmpty() || (homes.size() == 1 && homes.equals(targets))) {
+      throw new CompilerFailure(
+          "E_INVALID_QUERY",
+          "Unused USING selector " + using + " (no join needed)",
+          location,
+          null);
+    }
+    for (String home : homes) {
+      for (String dataset : targets) {
+        if (!home.equals(dataset) && paths.reaches(home, dataset)) {
+          paths.requirePath(home, dataset, using, location);
+        }
       }
     }
   }

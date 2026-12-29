@@ -148,7 +148,10 @@ listing its relationships in the order they occur:
 ```
 
 The filter selects its path independently of the dimensions. If a dimension and the filter select
-the same path, they read the same joined table. Run `dimensions` to list the valid choices.
+the same path, they read the same joined table. A `USING` or `--filter-using` selector must
+select a path for its own dimension or filter in at least one branch. If no branch needs a
+join for that selection, Compile and Explain report `E_INVALID_QUERY` and name the unused
+relationships. Run `dimensions` to list the valid choices.
 
 ### Matched rows only
 
